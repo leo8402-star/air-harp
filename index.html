@@ -434,6 +434,7 @@
       const MIN_STRETCH_DELTA_PX = 35;
       const MIN_PULL_DURATION_MS = 120;
       const STRING_CREATE_COOLDOWN_MS = 350;
+      const GRAB_RADIUS_PX = 52;
       const FLICK_SPEED_THRESHOLD = 280; // px/s
       const STRING_COOLDOWN_MS = 150;
 
@@ -472,10 +473,10 @@
         latestHands: [],
         lastProcessMs: 0,
         isProcessingFrame: false,
-        // Per-slot hand tracking for OK-pinch & flick velocity
+        // Per-slot hand tracking for OK-pinch, endpoint grab & flick velocity
         handSlots: [
-          { pinched: false, pinchFrames: 0, releaseFrames: 0, prevIndex: null, prevTime: 0 },
-          { pinched: false, pinchFrames: 0, releaseFrames: 0, prevIndex: null, prevTime: 0 }
+          { pinched: false, pinchFrames: 0, releaseFrames: 0, prevIndex: null, prevTime: 0, grabbed: null },
+          { pinched: false, pinchFrames: 0, releaseFrames: 0, prevIndex: null, prevTime: 0, grabbed: null }
         ],
         isPullingString: false,
         pullStartTime: 0,
@@ -745,6 +746,22 @@
         }
       }
 
+      function findNearestEndpoint(pt, excludeGrab) {
+        let best = null;
+        let bestDist = GRAB_RADIUS_PX;
+        for (const str of state.fixedStrings) {
+          for (const ep of ['p1', 'p2']) {
+            if (excludeGrab && excludeGrab.str === str && excludeGrab.endpoint === ep) continue;
+            const d = dist2D(pt, str[ep]);
+            if (d < bestDist) {
+              bestDist = d;
+              best = { str, endpoint: ep };
+            }
+          }
+        }
+        return best;
+      }
+
       // ============================================================
       // 6. Hand Gesture, String Creation & Flick Detection
       // ============================================================
@@ -767,12 +784,14 @@
           state.handSlots[i].releaseFrames = 0;
           state.handSlots[i].prevIndex = null;
           state.handSlots[i].prevTime = 0;
+          state.handSlots[i].grabbed = null;
         }
 
         const pinchPoints = [];
 
         for (let i = 0; i < activeCount; i++) {
           const slot = state.handSlots[i];
+          const otherSlot = state.handSlots[1 - i];
           const pts = mappedHands[i].screenPts;
 
           const wrist = pts[0];
@@ -789,6 +808,11 @@
             dist2D(wrist, indexTip) > dist2D(wrist, indexPip) * 1.08 &&
             dist2D(wrist, indexTip) > palmSize * 1.05;
 
+          const pinchPt = {
+            x: (thumbTip.x + indexTip.x) * 0.5,
+            y: (thumbTip.y + indexTip.y) * 0.5
+          };
+
           if (!slot.pinched) {
             if (isOkPinchPose) {
               slot.pinchFrames += 1;
@@ -796,6 +820,15 @@
                 slot.pinched = true;
                 slot.releaseFrames = 0;
                 logEvent(`pinch OK (hand ${i + 1})`, 'pinch');
+
+                // Check if pinching near an existing string endpoint to grab & resize
+                if (!state.isPullingString && state.fixedStrings.length > 0) {
+                  const target = findNearestEndpoint(pinchPt, otherSlot.grabbed);
+                  if (target) {
+                    slot.grabbed = target;
+                    logEvent(`grabbed ${formatNoteLabel(target.str.note)}`, 'pull');
+                  }
+                }
               }
             } else {
               slot.pinchFrames = 0;
@@ -806,6 +839,11 @@
               if (slot.releaseFrames >= PINCH_RELEASE_FRAMES) {
                 slot.pinched = false;
                 slot.pinchFrames = 0;
+                if (slot.grabbed) {
+                  logEvent(`resized (${formatNoteLabel(slot.grabbed.str.note)})`, 'pull');
+                  slot.grabbed = null;
+                  state.lastStringCreatedAt = nowMs;
+                }
               }
             } else {
               slot.releaseFrames = 0;
@@ -813,10 +851,15 @@
           }
 
           if (slot.pinched) {
-            pinchPoints.push({
-              x: (thumbTip.x + indexTip.x) * 0.5,
-              y: (thumbTip.y + indexTip.y) * 0.5
-            });
+            pinchPoints.push(pinchPt);
+
+            // Live stretch/shorten of grabbed existing string endpoint
+            if (slot.grabbed) {
+              const gStr = slot.grabbed.str;
+              gStr[slot.grabbed.endpoint] = { x: pinchPt.x, y: pinchPt.y };
+              gStr.length = dist2D(gStr.p1, gStr.p2);
+              gStr.note = lengthToNote(gStr.length);
+            }
           }
 
           const canPluck = isIndexExtended && !slot.pinched && !state.isPullingString;
@@ -858,8 +901,10 @@
         }
 
         // String Creation / Preview / Fixation (OK pinch close -> stretch outward -> release)
+        const isGrabbingExisting = Boolean(state.handSlots[0].grabbed || state.handSlots[1].grabbed);
         const canStartPull = (nowMs - state.lastStringCreatedAt) >= STRING_CREATE_COOLDOWN_MS;
         if (
+          !isGrabbingExisting &&
           activeCount === 2 &&
           state.handSlots[0].pinched &&
           state.handSlots[1].pinched &&
@@ -980,6 +1025,20 @@
         ctx.arc(p1.x, p1.y, 4.5, 0, Math.PI * 2);
         ctx.arc(p2.x, p2.y, 4.5, 0, Math.PI * 2);
         ctx.fill();
+
+        // Highlight ring if an endpoint is currently grabbed for resizing
+        for (const slot of state.handSlots) {
+          if (slot.grabbed && slot.grabbed.str === str) {
+            const epPt = str[slot.grabbed.endpoint];
+            ctx.strokeStyle = '#ffd166';
+            ctx.shadowColor = '#ffd166';
+            ctx.shadowBlur = 16;
+            ctx.lineWidth = 2.5;
+            ctx.beginPath();
+            ctx.arc(epPt.x, epPt.y, 11, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+        }
 
         // Note label near midpoint
         const mx = (p1.x + p2.x) * 0.5;
