@@ -411,14 +411,14 @@
         '#ff6b9d'
       ];
 
-      const PINCH_ENTER_RATIO = 0.28; // thumb-index distance / palm size (OK shape)
-      const PINCH_EXIT_RATIO = 0.42;
-      const PINCH_HOLD_FRAMES = 3;
+      const PINCH_ENTER_RATIO = 0.35; // thumb-index distance / palm size
+      const PINCH_EXIT_RATIO = 0.48;
+      const PINCH_HOLD_FRAMES = 2;
       const PINCH_RELEASE_FRAMES = 2;
-      const MIN_STRING_LENGTH_PX = 120;
-      const MIN_STRETCH_DELTA_PX = 75;
-      const MIN_PULL_DURATION_MS = 250;
-      const STRING_CREATE_COOLDOWN_MS = 500;
+      const MIN_STRING_LENGTH_PX = 80;
+      const MIN_STRETCH_DELTA_PX = 35;
+      const MIN_PULL_DURATION_MS = 120;
+      const STRING_CREATE_COOLDOWN_MS = 350;
       const FLICK_SPEED_THRESHOLD = 280; // px/s
       const STRING_COOLDOWN_MS = 150;
 
@@ -682,10 +682,10 @@
         return Math.hypot(dx, dy);
       }
 
-      // Longer string -> higher pitch
+      // Longer string -> higher pitch (scales up to full screen diagonal)
       function lengthToNote(pixelLength) {
         const minLen = MIN_STRING_LENGTH_PX;
-        const maxLen = Math.max(240, Math.min(state.viewportW, state.viewportH) * 0.85);
+        const maxLen = Math.max(320, Math.hypot(state.viewportW, state.viewportH) * 0.85);
         const t = Math.max(0, Math.min(1, (pixelLength - minLen) / (maxLen - minLen)));
         const idx = Math.min(
           PENTATONIC_NOTES.length - 1,
@@ -769,9 +769,7 @@
           const palmSize = Math.max(24, dist2D(wrist, middleMcp));
           const pinchDist = dist2D(thumbTip, indexTip);
           const pinchRatio = pinchDist / palmSize;
-          // In an OK sign, middle finger is extended away from wrist (not a closed fist)
-          const isMiddleExtended = dist2D(wrist, middleTip) > palmSize * 1.12;
-          const isOkPinchPose = pinchRatio < PINCH_ENTER_RATIO && isMiddleExtended;
+          const isOkPinchPose = pinchRatio < PINCH_ENTER_RATIO;
 
           if (!slot.pinched) {
             if (isOkPinchPose) {
@@ -980,112 +978,64 @@
         const dx = p2.x - p1.x;
         const dy = p2.y - p1.y;
         const len = Math.max(1, length || Math.hypot(dx, dy));
-        const nx = -dy / len;
-        const ny = dx / len;
 
-        // Stretch factor: 0 when short, 1 when long
-        const stretchT = Math.max(0, Math.min(1, (len - 60) / 360));
-        const endHalfW = 11 - stretchT * 2;        // thick gooey ends
-        const midHalfW = Math.max(2.2, 9.5 - stretchT * 7.3); // thin stretched waist
-        const sag = Math.min(26, len * 0.055);     // subtle downward cheese sag
+        // Elastic tension: slightly curved when slack, pulls taut as you stretch
+        const stretchT = Math.max(0, Math.min(1, (len - MIN_STRING_LENGTH_PX) / 220));
+        const slackSag = (1 - stretchT) * 16;
 
-        const cheeseCore = '#fff3b0';
-        const cheeseBody = '#ffd166';
-        const cheeseEdge = ready ? '#5ef2a8' : '#ff9f1c';
+        const mx = (p1.x + p2.x) * 0.5;
+        const my = (p1.y + p2.y) * 0.5;
+        const ctrlX = mx;
+        const ctrlY = my + slackSag;
+
+        const lineColor = ready ? '#5ef2a8' : '#ffd166';
 
         ctx.save();
-
-        // Build tapered, slightly sagging cheese polygon
-        const steps = 24;
-        const upperPts = [];
-        const lowerPts = [];
-        for (let i = 0; i <= steps; i++) {
-          const t = i / steps;
-          // Hourglass profile: thick at t=0,1 and thin at t=0.5
-          const profile = Math.pow(Math.cos(Math.PI * t), 2);
-          const halfW = midHalfW + (endHalfW - midHalfW) * profile;
-          const sagOffset = Math.sin(Math.PI * t) * sag;
-
-          const cx = p1.x + dx * t;
-          const cy = p1.y + dy * t + sagOffset;
-
-          upperPts.push({ x: cx + nx * halfW, y: cy + ny * halfW });
-          lowerPts.push({ x: cx - nx * halfW, y: cy - ny * halfW });
-        }
-
-        // Outer glow & main melted cheese body
-        ctx.shadowColor = cheeseEdge;
-        ctx.shadowBlur = ready ? 22 : 14;
-        ctx.fillStyle = cheeseBody;
-        ctx.beginPath();
-        ctx.moveTo(upperPts[0].x, upperPts[0].y);
-        for (let i = 1; i < upperPts.length; i++) {
-          ctx.lineTo(upperPts[i].x, upperPts[i].y);
-        }
-        for (let i = lowerPts.length - 1; i >= 0; i--) {
-          ctx.lineTo(lowerPts[i].x, lowerPts[i].y);
-        }
-        ctx.closePath();
-        ctx.fill();
-
-        // Ready indicator border or warm crust edge
-        ctx.shadowBlur = 0;
-        ctx.strokeStyle = cheeseEdge;
-        ctx.lineWidth = ready ? 2.2 : 1.4;
-        ctx.stroke();
-
-        // Creamy highlight along the center of the cheese
-        ctx.strokeStyle = cheeseCore;
-        ctx.lineWidth = Math.max(1.2, midHalfW * 0.65);
         ctx.lineCap = 'round';
+
+        // Outer neon glow
+        ctx.strokeStyle = lineColor;
+        ctx.shadowColor = lineColor;
+        ctx.shadowBlur = ready ? 22 : 12;
+        ctx.lineWidth = 3;
         ctx.beginPath();
-        for (let i = 0; i <= steps; i++) {
-          const t = i / steps;
-          const sagOffset = Math.sin(Math.PI * t) * sag;
-          const hx = p1.x + dx * t;
-          const hy = p1.y + dy * t + sagOffset;
-          if (i === 0) ctx.moveTo(hx, hy);
-          else ctx.lineTo(hx, hy);
-        }
+        ctx.moveTo(p1.x, p1.y);
+        ctx.quadraticCurveTo(ctrlX, ctrlY, p2.x, p2.y);
         ctx.stroke();
 
-        // Secondary thin gooey cheese filaments
-        ctx.strokeStyle = 'rgba(255, 225, 130, 0.72)';
-        ctx.lineWidth = 1.3;
-        for (const offsetDir of [-1, 1]) {
-          ctx.beginPath();
-          for (let i = 0; i <= steps; i++) {
-            const t = i / steps;
-            const env = Math.sin(Math.PI * t);
-            const strandSag = env * (sag + (offsetDir > 0 ? 11 : -5));
-            const spread = env * offsetDir * (4 + stretchT * 7);
-            const sx = p1.x + dx * t + nx * spread;
-            const sy = p1.y + dy * t + ny * spread + strandSag;
-            if (i === 0) ctx.moveTo(sx, sy);
-            else ctx.lineTo(sx, sy);
-          }
-          ctx.stroke();
-        }
+        // Bright crisp inner core
+        ctx.shadowBlur = 0;
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
 
-        // Melted cheese anchor blobs at both pinch points
-        ctx.fillStyle = cheeseBody;
-        ctx.shadowColor = cheeseEdge;
+        // Glowing pinch rings at both hands
+        ctx.strokeStyle = lineColor;
+        ctx.shadowColor = lineColor;
         ctx.shadowBlur = 12;
+        ctx.lineWidth = 2;
         ctx.beginPath();
-        ctx.arc(p1.x, p1.y, endHalfW + 1.5, 0, Math.PI * 2);
-        ctx.arc(p2.x, p2.y, endHalfW + 1.5, 0, Math.PI * 2);
+        ctx.arc(p1.x, p1.y, 7, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(p2.x, p2.y, 7, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.fillStyle = '#ffffff';
+        ctx.shadowBlur = 0;
+        ctx.beginPath();
+        ctx.arc(p1.x, p1.y, 3, 0, Math.PI * 2);
+        ctx.arc(p2.x, p2.y, 3, 0, Math.PI * 2);
         ctx.fill();
 
         // Note & stretch readiness badge above the midpoint
-        const mx = (p1.x + p2.x) * 0.5;
-        const my = (p1.y + p2.y) * 0.5 + sag * 0.5;
+        const badgeY = my + slackSag * 0.5;
         const label = ready ? `${note.name} ✓` : `늘려주세요 (${note.name})`;
         const boxW = ready ? 68 : 124;
 
-        ctx.shadowBlur = 0;
         ctx.fillStyle = 'rgba(10, 14, 22, 0.88)';
         ctx.beginPath();
-        ctx.roundRect(mx - boxW * 0.5, my - 34, boxW, 24, 8);
+        ctx.roundRect(mx - boxW * 0.5, badgeY - 32, boxW, 24, 8);
         ctx.fill();
         ctx.strokeStyle = ready ? 'rgba(94, 242, 168, 0.8)' : 'rgba(255, 209, 102, 0.65)';
         ctx.lineWidth = 1.2;
@@ -1095,7 +1045,7 @@
         ctx.font = '800 13px ui-monospace, SFMono-Regular, monospace';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText(label, mx, my - 22);
+        ctx.fillText(label, mx, badgeY - 20);
         ctx.restore();
       }
 
