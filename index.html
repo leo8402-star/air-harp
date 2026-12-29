@@ -401,6 +401,21 @@
         { name: 'C6', freq: 1046.50 }
       ];
 
+      const SOLFEGE_MAP = {
+        C: '도',
+        D: '레',
+        E: '미',
+        F: '파',
+        G: '솔',
+        A: '라',
+        B: '시'
+      };
+
+      function formatNoteLabel(note) {
+        const ko = SOLFEGE_MAP[note.name[0]] || '';
+        return ko ? `${note.name} (${ko})` : note.name;
+      }
+
       const NEON_PALETTE = [
         '#00f5d4',
         '#00bbf9',
@@ -822,7 +837,7 @@
                   spawnSparks(hit.x, hit.y, str.color);
 
                   logEvent(`flick ${Math.round(speedPxPerSec)} px/s`, 'flick');
-                  logEvent(`play ${str.note.name}`, 'play');
+                  logEvent(`play ${formatNoteLabel(str.note)}`, 'play');
                 }
               }
             }
@@ -886,7 +901,7 @@
                 amplitude: 0
               });
               state.lastStringCreatedAt = nowMs;
-              logEvent(`string fixed (${state.previewString.note.name})`, 'pull');
+              logEvent(`string fixed (${formatNoteLabel(state.previewString.note)})`, 'pull');
             } else {
               logEvent('pull cancelled (stretch more)', 'info');
             }
@@ -959,16 +974,18 @@
         // Note label near midpoint
         const mx = (p1.x + p2.x) * 0.5;
         const my = (p1.y + p2.y) * 0.5;
+        const noteText = formatNoteLabel(note);
         ctx.shadowBlur = 0;
-        ctx.font = '700 12px ui-monospace, SFMono-Regular, monospace';
+        ctx.font = '700 12px ui-monospace, SFMono-Regular, "Noto Sans KR", sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillStyle = 'rgba(5, 8, 14, 0.72)';
+        const pillW = Math.max(48, Math.ceil(ctx.measureText(noteText).width) + 14);
+        ctx.fillStyle = 'rgba(5, 8, 14, 0.78)';
         ctx.beginPath();
-        ctx.roundRect(mx - 18, my - 22, 36, 18, 6);
+        ctx.roundRect(mx - pillW * 0.5, my - 23, pillW, 20, 6);
         ctx.fill();
         ctx.fillStyle = color;
-        ctx.fillText(note.name, mx, my - 13);
+        ctx.fillText(noteText, mx, my - 13);
 
         ctx.restore();
       }
@@ -1030,8 +1047,12 @@
 
         // Note & stretch readiness badge above the midpoint
         const badgeY = my + slackSag * 0.5;
-        const label = ready ? `${note.name} ✓` : `늘려주세요 (${note.name})`;
-        const boxW = ready ? 68 : 124;
+        const noteText = formatNoteLabel(note);
+        const label = ready ? `${noteText} ✓` : `늘려주세요 · ${noteText}`;
+        ctx.font = '800 13px ui-monospace, SFMono-Regular, "Noto Sans KR", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        const boxW = Math.ceil(ctx.measureText(label).width) + 20;
 
         ctx.fillStyle = 'rgba(10, 14, 22, 0.88)';
         ctx.beginPath();
@@ -1042,9 +1063,6 @@
         ctx.stroke();
 
         ctx.fillStyle = ready ? '#5ef2a8' : '#ffd166';
-        ctx.font = '800 13px ui-monospace, SFMono-Regular, monospace';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
         ctx.fillText(label, mx, badgeY - 20);
         ctx.restore();
       }
