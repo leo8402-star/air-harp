@@ -777,14 +777,17 @@
 
           const wrist = pts[0];
           const thumbTip = pts[4];
+          const indexPip = pts[6];
           const indexTip = pts[8];
           const middleMcp = pts[9];
-          const middleTip = pts[12];
 
           const palmSize = Math.max(24, dist2D(wrist, middleMcp));
           const pinchDist = dist2D(thumbTip, indexTip);
           const pinchRatio = pinchDist / palmSize;
           const isOkPinchPose = pinchRatio < PINCH_ENTER_RATIO;
+          const isIndexExtended =
+            dist2D(wrist, indexTip) > dist2D(wrist, indexPip) * 1.08 &&
+            dist2D(wrist, indexTip) > palmSize * 1.05;
 
           if (!slot.pinched) {
             if (isOkPinchPose) {
@@ -816,28 +819,35 @@
             });
           }
 
-          // Flick detection using index fingertip (8) movement segment
-          if (slot.prevIndex && slot.prevTime > 0 && !state.isPullingString) {
-            const dtSec = Math.max(0.001, (nowMs - slot.prevTime) / 1000);
+          const canPluck = isIndexExtended && !slot.pinched && !state.isPullingString;
+          mappedHands[i].canPluck = canPluck;
+
+          // Flick detection ONLY when index finger (8) is extended and not pinching
+          if (canPluck && slot.prevIndex && slot.prevTime > 0) {
+            const dtSec = (nowMs - slot.prevTime) / 1000;
             const moveDist = dist2D(slot.prevIndex, indexTip);
-            const speedPxPerSec = moveDist / dtSec;
 
-            if (speedPxPerSec >= FLICK_SPEED_THRESHOLD) {
-              for (const str of state.fixedStrings) {
-                if (nowMs - str.lastPluckTime < STRING_COOLDOWN_MS) continue;
+            // Ignore stale frames or sudden hand-slot swap jumps
+            if (dtSec > 0.001 && dtSec < 0.15 && moveDist < Math.max(220, palmSize * 2.8)) {
+              const speedPxPerSec = moveDist / dtSec;
 
-                const hit = segmentsIntersect(slot.prevIndex, indexTip, str.p1, str.p2);
-                if (hit) {
-                  str.lastPluckTime = nowMs;
-                  str.pluckedAt = nowMs;
-                  const velocityNorm = Math.min(1, (speedPxPerSec - FLICK_SPEED_THRESHOLD) / 1400 + 0.35);
-                  str.amplitude = Math.min(34, 14 + velocityNorm * 22);
+              if (speedPxPerSec >= FLICK_SPEED_THRESHOLD) {
+                for (const str of state.fixedStrings) {
+                  if (nowMs - str.lastPluckTime < STRING_COOLDOWN_MS) continue;
 
-                  soundEngine.playNote(str.note.freq, velocityNorm);
-                  spawnSparks(hit.x, hit.y, str.color);
+                  const hit = segmentsIntersect(slot.prevIndex, indexTip, str.p1, str.p2);
+                  if (hit) {
+                    str.lastPluckTime = nowMs;
+                    str.pluckedAt = nowMs;
+                    const velocityNorm = Math.min(1, (speedPxPerSec - FLICK_SPEED_THRESHOLD) / 1400 + 0.35);
+                    str.amplitude = Math.min(34, 14 + velocityNorm * 22);
 
-                  logEvent(`flick ${Math.round(speedPxPerSec)} px/s`, 'flick');
-                  logEvent(`play ${formatNoteLabel(str.note)}`, 'play');
+                    soundEngine.playNote(str.note.freq, velocityNorm);
+                    spawnSparks(hit.x, hit.y, str.color);
+
+                    logEvent(`flick ${Math.round(speedPxPerSec)} px/s`, 'flick');
+                    logEvent(`play ${formatNoteLabel(str.note)}`, 'play');
+                  }
                 }
               }
             }
@@ -1095,6 +1105,19 @@
             ctx.beginPath();
             ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);
             ctx.fill();
+          }
+
+          // Active index-finger pluck indicator
+          if (hand.canPluck && pts[8]) {
+            ctx.save();
+            ctx.strokeStyle = '#00f5d4';
+            ctx.shadowColor = '#00f5d4';
+            ctx.shadowBlur = 12;
+            ctx.lineWidth = 2.2;
+            ctx.beginPath();
+            ctx.arc(pts[8].x, pts[8].y, 9, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.restore();
           }
         }
         ctx.restore();
