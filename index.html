@@ -1,0 +1,1272 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Air Harp — 실시간 핸드 트래킹 네온 하프</title>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    html, body {
+      width: 100vw;
+      height: 100vh;
+      overflow: hidden;
+      background: #05070b;
+      color: #e6edf3;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans KR", sans-serif;
+    }
+
+    #webcam {
+      display: none;
+    }
+
+    #stage {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      display: block;
+      background: #05070b;
+    }
+
+    /* Top-left controls */
+    .controls {
+      position: fixed;
+      top: 16px;
+      left: 16px;
+      z-index: 20;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      max-width: calc(100vw - 32px);
+    }
+
+    .ctrl-btn {
+      appearance: none;
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      background: rgba(10, 14, 22, 0.72);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      color: #f0f6fc;
+      padding: 9px 14px;
+      border-radius: 10px;
+      font-size: 13px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+      cursor: pointer;
+      transition: background 0.18s ease, border-color 0.18s ease, transform 0.12s ease;
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+    }
+
+    .ctrl-btn:hover {
+      background: rgba(24, 34, 52, 0.88);
+      border-color: rgba(110, 231, 255, 0.55);
+    }
+
+    .ctrl-btn:active {
+      transform: scale(0.97);
+    }
+
+    .ctrl-btn.danger:hover {
+      border-color: rgba(255, 92, 122, 0.65);
+      color: #ffd6de;
+    }
+
+    /* Bottom-right terminal HUD */
+    .hud {
+      position: fixed;
+      right: 16px;
+      bottom: 16px;
+      z-index: 20;
+      width: min(360px, calc(100vw - 32px));
+      background: rgba(6, 9, 14, 0.78);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      border: 1px solid rgba(72, 255, 168, 0.25);
+      border-radius: 12px;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      overflow: hidden;
+      transition: opacity 0.2s ease, transform 0.2s ease;
+    }
+
+    .hud.hidden {
+      opacity: 0;
+      pointer-events: none;
+      transform: translateY(10px);
+    }
+
+    .hud-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 12px;
+      background: rgba(255, 255, 255, 0.04);
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: #5ef2a8;
+    }
+
+    .hud-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #5ef2a8;
+      box-shadow: 0 0 8px #5ef2a8;
+      display: inline-block;
+      margin-right: 6px;
+    }
+
+    .hud-stats {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 6px;
+      padding: 9px 12px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      background: rgba(0, 0, 0, 0.25);
+    }
+
+    .stat-item {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .stat-label {
+      font-size: 10px;
+      color: #8b949e;
+      text-transform: lowercase;
+    }
+
+    .stat-value {
+      font-size: 13px;
+      font-weight: 700;
+      color: #e6edf3;
+    }
+
+    .hud-logs {
+      height: 148px;
+      overflow-y: auto;
+      padding: 8px 12px;
+      font-size: 11.5px;
+      line-height: 1.5;
+      color: #c9d1d9;
+      scrollbar-width: thin;
+      scrollbar-color: rgba(255, 255, 255, 0.2) transparent;
+    }
+
+    .hud-logs::-webkit-scrollbar {
+      width: 5px;
+    }
+
+    .hud-logs::-webkit-scrollbar-thumb {
+      background: rgba(255, 255, 255, 0.2);
+      border-radius: 4px;
+    }
+
+    .log-line {
+      display: flex;
+      gap: 8px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .log-time {
+      color: #6e7681;
+      flex-shrink: 0;
+    }
+
+    .log-msg.pinch { color: #ffd166; }
+    .log-msg.pull { color: #64dfdf; }
+    .log-msg.flick { color: #ff6b9d; }
+    .log-msg.play { color: #5ef2a8; font-weight: 600; }
+    .log-msg.info { color: #8b949e; }
+
+    /* Start Overlay */
+    .overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 50;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      background: radial-gradient(circle at center, rgba(16, 24, 42, 0.88), rgba(5, 7, 11, 0.96));
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      transition: opacity 0.3s ease;
+    }
+
+    .overlay.hidden {
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .card {
+      width: min(460px, 100%);
+      background: rgba(13, 18, 28, 0.9);
+      border: 1px solid rgba(100, 223, 223, 0.3);
+      border-radius: 18px;
+      padding: 28px 24px;
+      text-align: center;
+      box-shadow: 0 20px 60px rgba(0, 0, 0, 0.65), 0 0 40px rgba(100, 223, 223, 0.08);
+    }
+
+    .card h1 {
+      font-size: 24px;
+      font-weight: 800;
+      margin-bottom: 10px;
+      background: linear-gradient(90deg, #64dfdf, #5ef2a8, #ff6b9d);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+
+    .card p {
+      font-size: 14px;
+      line-height: 1.6;
+      color: #a9b4c2;
+      margin-bottom: 18px;
+    }
+
+    .guide-list {
+      text-align: left;
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: 12px;
+      padding: 12px 14px;
+      margin-bottom: 22px;
+      font-size: 13px;
+      line-height: 1.65;
+      color: #d0d7de;
+    }
+
+    .guide-list li {
+      list-style: none;
+      margin-bottom: 4px;
+    }
+
+    .guide-list li:last-child {
+      margin-bottom: 0;
+    }
+
+    .start-btn {
+      width: 100%;
+      appearance: none;
+      border: none;
+      border-radius: 12px;
+      padding: 14px 20px;
+      font-size: 15px;
+      font-weight: 700;
+      color: #041014;
+      background: linear-gradient(135deg, #5ef2a8, #64dfdf);
+      cursor: pointer;
+      box-shadow: 0 0 24px rgba(94, 242, 168, 0.4);
+      transition: transform 0.15s ease, box-shadow 0.2s ease, opacity 0.2s ease;
+    }
+
+    .start-btn:hover {
+      transform: translateY(-1px);
+      box-shadow: 0 0 32px rgba(94, 242, 168, 0.6);
+    }
+
+    .start-btn:disabled {
+      opacity: 0.65;
+      cursor: wait;
+    }
+
+    .status-msg {
+      margin-top: 12px;
+      font-size: 12.5px;
+      color: #ffd166;
+      min-height: 18px;
+    }
+
+    @media (max-width: 640px) {
+      .controls {
+        top: 10px;
+        left: 10px;
+        gap: 6px;
+      }
+      .ctrl-btn {
+        padding: 7px 10px;
+        font-size: 12px;
+      }
+      .hud {
+        right: 10px;
+        bottom: 10px;
+        width: calc(100vw - 20px);
+      }
+      .hud-logs {
+        height: 115px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <video id="webcam" playsinline muted></video>
+  <canvas id="stage"></canvas>
+
+  <div class="controls">
+    <button id="btn-clear" class="ctrl-btn danger" type="button">모든 줄 지우기</button>
+    <button id="btn-skeleton" class="ctrl-btn" type="button">손 뼈대 숨기기</button>
+    <button id="btn-hud" class="ctrl-btn" type="button">디버그 패널 숨기기</button>
+    <button id="btn-camera" class="ctrl-btn" type="button">카메라 전환 (전면)</button>
+  </div>
+
+  <aside id="hud" class="hud">
+    <div class="hud-header">
+      <span><span class="hud-dot"></span>live tracking</span>
+      <span id="hud-fps">0 fps</span>
+    </div>
+    <div class="hud-stats">
+      <div class="stat-item">
+        <span class="stat-label">hands</span>
+        <span id="stat-hands" class="stat-value">0</span>
+      </div>
+      <div class="stat-item">
+        <span class="stat-label">points</span>
+        <span id="stat-points" class="stat-value">0</span>
+      </div>
+      <div class="stat-item">
+        <span class="stat-label">strings</span>
+        <span id="stat-strings" class="stat-value">0</span>
+      </div>
+      <div class="stat-item">
+        <span class="stat-label">process</span>
+        <span id="stat-ms" class="stat-value">0 ms</span>
+      </div>
+    </div>
+    <div id="hud-logs" class="hud-logs"></div>
+  </aside>
+
+  <div id="start-overlay" class="overlay">
+    <div class="card">
+      <h1>Air Harp Studio</h1>
+      <p>양손 제스처로 공중에 빛나는 네온 현을 만들고, 손가락으로 튕겨 연주하세요.</p>
+      <ul class="guide-list">
+        <li><strong>1. 집기(Pinch):</strong> 양손의 엄지(4)와 검지(8) 끝을 맞대세요.</li>
+        <li><strong>2. 줄 만들기:</strong> 양손이 모두 Pinch 상태가 되면 두 손 사이에 줄이 생깁니다. 줄이 길수록 높은 음이 됩니다.</li>
+        <li><strong>3. 줄 고정:</strong> 한쪽 손의 Pinch를 풀면 줄이 화면에 고정됩니다.</li>
+        <li><strong>4. 연주하기:</strong> 검지 끝으로 고정된 줄을 빠르게 가로질러 튕기세요!</li>
+      </ul>
+      <button id="btn-start" class="start-btn" type="button">시작하기 (카메라 및 오디오 활성화)</button>
+      <div id="start-status" class="status-msg"></div>
+    </div>
+  </div>
+
+  <script>
+    (() => {
+      'use strict';
+
+      // ============================================================
+      // 1. Constants & Musical Scale (C3 ~ C6 Pentatonic)
+      // ============================================================
+      const HAND_CONNECTIONS_LIST = (typeof HAND_CONNECTIONS !== 'undefined') ? HAND_CONNECTIONS : [
+        [0, 1], [1, 2], [2, 3], [3, 4],
+        [0, 5], [5, 6], [6, 7], [7, 8],
+        [5, 9], [9, 10], [10, 11], [11, 12],
+        [9, 13], [13, 14], [14, 15], [15, 16],
+        [13, 17], [17, 18], [18, 19], [19, 20],
+        [0, 17]
+      ];
+
+      // C Major Pentatonic (C3 ~ C6): harmonious regardless of which strings are played
+      const PENTATONIC_NOTES = [
+        { name: 'C3', freq: 130.81 },
+        { name: 'D3', freq: 146.83 },
+        { name: 'E3', freq: 164.81 },
+        { name: 'G3', freq: 196.00 },
+        { name: 'A3', freq: 220.00 },
+        { name: 'C4', freq: 261.63 },
+        { name: 'D4', freq: 293.66 },
+        { name: 'E4', freq: 329.63 },
+        { name: 'G4', freq: 392.00 },
+        { name: 'A4', freq: 440.00 },
+        { name: 'C5', freq: 523.25 },
+        { name: 'D5', freq: 587.33 },
+        { name: 'E5', freq: 659.25 },
+        { name: 'G5', freq: 783.99 },
+        { name: 'A5', freq: 880.00 },
+        { name: 'C6', freq: 1046.50 }
+      ];
+
+      const NEON_PALETTE = [
+        '#00f5d4',
+        '#00bbf9',
+        '#9b5de5',
+        '#f15bb5',
+        '#fee440',
+        '#5ef2a8',
+        '#ff6b9d'
+      ];
+
+      const PINCH_ENTER_RATIO = 0.36; // thumb-index distance / palm size
+      const PINCH_EXIT_RATIO = 0.46;
+      const MIN_STRING_LENGTH_PX = 40;
+      const FLICK_SPEED_THRESHOLD = 280; // px/s
+      const STRING_COOLDOWN_MS = 150;
+
+      // ============================================================
+      // 2. DOM Elements & State
+      // ============================================================
+      const videoEl = document.getElementById('webcam');
+      const canvas = document.getElementById('stage');
+      const ctx = canvas.getContext('2d');
+
+      const btnClear = document.getElementById('btn-clear');
+      const btnSkeleton = document.getElementById('btn-skeleton');
+      const btnHud = document.getElementById('btn-hud');
+      const btnCamera = document.getElementById('btn-camera');
+      const btnStart = document.getElementById('btn-start');
+      const startOverlay = document.getElementById('start-overlay');
+      const startStatus = document.getElementById('start-status');
+
+      const hudEl = document.getElementById('hud');
+      const hudFpsEl = document.getElementById('hud-fps');
+      const statHandsEl = document.getElementById('stat-hands');
+      const statPointsEl = document.getElementById('stat-points');
+      const statStringsEl = document.getElementById('stat-strings');
+      const statMsEl = document.getElementById('stat-ms');
+      const hudLogsEl = document.getElementById('hud-logs');
+
+      const state = {
+        running: false,
+        showSkeleton: true,
+        showHud: true,
+        facingMode: 'user',
+        mediaStream: null,
+        viewportW: window.innerWidth,
+        viewportH: window.innerHeight,
+        dpr: Math.min(window.devicePixelRatio || 1, 2),
+        latestHands: [],
+        lastProcessMs: 0,
+        isProcessingFrame: false,
+        // Per-slot hand tracking for pinch & flick velocity
+        handSlots: [
+          { pinched: false, prevIndex: null, prevTime: 0 },
+          { pinched: false, prevIndex: null, prevTime: 0 }
+        ],
+        isPullingString: false,
+        previewString: null,
+        fixedStrings: [],
+        particles: [],
+        colorIndex: 0,
+        fpsFrames: 0,
+        fpsLastCheck: performance.now()
+      };
+
+      // ============================================================
+      // 3. HUD Logger
+      // ============================================================
+      function logEvent(message, type = 'info') {
+        const now = new Date();
+        const ts = now.toTimeString().slice(0, 8);
+        const line = document.createElement('div');
+        line.className = 'log-line';
+
+        const timeSpan = document.createElement('span');
+        timeSpan.className = 'log-time';
+        timeSpan.textContent = ts;
+
+        const msgSpan = document.createElement('span');
+        msgSpan.className = `log-msg ${type}`;
+        msgSpan.textContent = message;
+
+        line.appendChild(timeSpan);
+        line.appendChild(msgSpan);
+        hudLogsEl.appendChild(line);
+
+        while (hudLogsEl.children.length > 60) {
+          hudLogsEl.removeChild(hudLogsEl.firstChild);
+        }
+        hudLogsEl.scrollTop = hudLogsEl.scrollHeight;
+      }
+
+      // ============================================================
+      // 4. Web Audio Engine (Karplus-Strong Plucked String Synthesis)
+      // ============================================================
+      class SoundEngine {
+        constructor() {
+          this.ctx = null;
+          this.masterGain = null;
+          this.bufferCache = new Map();
+        }
+
+        init() {
+          if (!this.ctx) {
+            const AudioCtx = window.AudioContext || window.webkitAudioContext;
+            this.ctx = new AudioCtx();
+
+            const compressor = this.ctx.createDynamicsCompressor();
+            compressor.threshold.setValueAtTime(-16, this.ctx.currentTime);
+            compressor.knee.setValueAtTime(18, this.ctx.currentTime);
+            compressor.ratio.setValueAtTime(4, this.ctx.currentTime);
+            compressor.attack.setValueAtTime(0.003, this.ctx.currentTime);
+            compressor.release.setValueAtTime(0.2, this.ctx.currentTime);
+
+            this.masterGain = this.ctx.createGain();
+            this.masterGain.gain.setValueAtTime(0.75, this.ctx.currentTime);
+
+            // Subtle stereo delay reverb for harp-like resonance
+            const delayL = this.ctx.createDelay();
+            const delayR = this.ctx.createDelay();
+            delayL.delayTime.value = 0.085;
+            delayR.delayTime.value = 0.125;
+
+            const wetGain = this.ctx.createGain();
+            wetGain.gain.value = 0.22;
+
+            const wetFilter = this.ctx.createBiquadFilter();
+            wetFilter.type = 'lowpass';
+            wetFilter.frequency.value = 2600;
+
+            this.masterGain.connect(compressor);
+            this.masterGain.connect(delayL);
+            delayL.connect(delayR);
+            delayR.connect(wetFilter);
+            wetFilter.connect(wetGain);
+            wetGain.connect(compressor);
+
+            compressor.connect(this.ctx.destination);
+          }
+          if (this.ctx.state === 'suspended') {
+            return this.ctx.resume();
+          }
+          return Promise.resolve();
+        }
+
+        createKarplusStrongBuffer(freq) {
+          if (this.bufferCache.has(freq)) {
+            return this.bufferCache.get(freq);
+          }
+
+          const sampleRate = this.ctx.sampleRate;
+          const duration = 2.6;
+          const totalSamples = Math.floor(sampleRate * duration);
+          const buffer = this.ctx.createBuffer(1, totalSamples, sampleRate);
+          const data = buffer.getChannelData(0);
+
+          const period = Math.max(2, Math.round(sampleRate / freq));
+          // Slightly longer decay for lower notes, crisp decay for higher notes
+          const decay = Math.min(0.9965, 0.988 + (1 - Math.min(freq, 1100) / 1200) * 0.0085);
+
+          // Initial filtered noise burst (pluck excitation)
+          let prevNoise = 0;
+          for (let i = 0; i < period; i++) {
+            const white = Math.random() * 2 - 1;
+            prevNoise = 0.65 * white + 0.35 * prevNoise;
+            data[i] = prevNoise;
+          }
+
+          // Karplus-Strong delay-line averaging loop
+          for (let i = period; i < totalSamples; i++) {
+            const prev1 = data[i - period];
+            const prev2 = data[i - period - 1] || prev1;
+            data[i] = decay * 0.5 * (prev1 + prev2);
+          }
+
+          // Smooth fade-out at the very end to avoid clicks
+          const fadeSamples = Math.floor(sampleRate * 0.08);
+          for (let i = 0; i < fadeSamples; i++) {
+            const idx = totalSamples - 1 - i;
+            data[idx] *= i / fadeSamples;
+          }
+
+          this.bufferCache.set(freq, buffer);
+          return buffer;
+        }
+
+        playNote(freq, velocity = 0.8) {
+          if (!this.ctx || this.ctx.state !== 'running') return;
+
+          const now = this.ctx.currentTime;
+          const source = this.ctx.createBufferSource();
+          source.buffer = this.createKarplusStrongBuffer(freq);
+
+          // Gentle lowpass filter controlled by pluck velocity
+          const filter = this.ctx.createBiquadFilter();
+          filter.type = 'lowpass';
+          const cutoff = 1800 + Math.min(1, velocity) * 3400;
+          filter.frequency.setValueAtTime(cutoff, now);
+          filter.frequency.exponentialRampToValueAtTime(Math.max(450, freq * 2.2), now + 1.6);
+
+          const noteGain = this.ctx.createGain();
+          const peakGain = 0.35 + Math.min(1, velocity) * 0.45;
+          noteGain.gain.setValueAtTime(0.001, now);
+          noteGain.gain.linearRampToValueAtTime(peakGain, now + 0.008);
+          noteGain.gain.exponentialRampToValueAtTime(0.001, now + 2.5);
+
+          source.connect(filter);
+          filter.connect(noteGain);
+          noteGain.connect(this.masterGain);
+
+          source.start(now);
+          source.stop(now + 2.6);
+        }
+      }
+
+      const soundEngine = new SoundEngine();
+
+      // ============================================================
+      // 5. Coordinate Mapping & Geometry Helpers
+      // ============================================================
+      function resizeCanvas() {
+        state.viewportW = window.innerWidth;
+        state.viewportH = window.innerHeight;
+        state.dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+        canvas.width = Math.floor(state.viewportW * state.dpr);
+        canvas.height = Math.floor(state.viewportH * state.dpr);
+        canvas.style.width = `${state.viewportW}px`;
+        canvas.style.height = `${state.viewportH}px`;
+      }
+
+      window.addEventListener('resize', resizeCanvas);
+      resizeCanvas();
+
+      function getCoverRect() {
+        const cw = state.viewportW;
+        const ch = state.viewportH;
+        const vw = videoEl.videoWidth || 1280;
+        const vh = videoEl.videoHeight || 720;
+
+        const videoAspect = vw / vh;
+        const canvasAspect = cw / ch;
+
+        let drawW, drawH, offsetX, offsetY;
+        if (canvasAspect > videoAspect) {
+          drawW = cw;
+          drawH = cw / videoAspect;
+          offsetX = 0;
+          offsetY = (ch - drawH) / 2;
+        } else {
+          drawH = ch;
+          drawW = ch * videoAspect;
+          offsetX = (cw - drawW) / 2;
+          offsetY = 0;
+        }
+        return { cw, ch, drawW, drawH, offsetX, offsetY };
+      }
+
+      // Convert normalized MediaPipe landmark to screen coordinates (mirrored for front camera)
+      function landmarkToScreen(lm, cover) {
+        const nx = state.facingMode === 'user' ? (1 - lm.x) : lm.x;
+        return {
+          x: cover.offsetX + nx * cover.drawW,
+          y: cover.offsetY + lm.y * cover.drawH
+        };
+      }
+
+      function dist2D(a, b) {
+        const dx = a.x - b.x;
+        const dy = a.y - b.y;
+        return Math.hypot(dx, dy);
+      }
+
+      // Longer string -> higher pitch
+      function lengthToNote(pixelLength) {
+        const minLen = MIN_STRING_LENGTH_PX;
+        const maxLen = Math.max(240, Math.min(state.viewportW, state.viewportH) * 0.85);
+        const t = Math.max(0, Math.min(1, (pixelLength - minLen) / (maxLen - minLen)));
+        const idx = Math.min(
+          PENTATONIC_NOTES.length - 1,
+          Math.floor(t * PENTATONIC_NOTES.length)
+        );
+        return PENTATONIC_NOTES[idx];
+      }
+
+      // 2D Line Segment Intersection (A->B with C->D)
+      function segmentsIntersect(a, b, c, d) {
+        const denominator = (b.x - a.x) * (d.y - c.y) - (b.y - a.y) * (d.x - c.x);
+        if (Math.abs(denominator) < 1e-6) return null;
+
+        const ua = ((c.x - a.x) * (d.y - c.y) - (c.y - a.y) * (d.x - c.x)) / denominator;
+        const ub = ((c.x - a.x) * (b.y - a.y) - (c.y - a.y) * (b.x - a.x)) / denominator;
+
+        if (ua >= 0 && ua <= 1 && ub >= 0 && ub <= 1) {
+          return {
+            x: a.x + ua * (b.x - a.x),
+            y: a.y + ua * (b.y - a.y),
+            t: ub
+          };
+        }
+        return null;
+      }
+
+      function spawnSparks(x, y, color) {
+        const count = 18;
+        for (let i = 0; i < count; i++) {
+          const angle = Math.random() * Math.PI * 2;
+          const speed = 90 + Math.random() * 260;
+          state.particles.push({
+            x,
+            y,
+            vx: Math.cos(angle) * speed,
+            vy: Math.sin(angle) * speed,
+            radius: 1.8 + Math.random() * 2.8,
+            alpha: 1,
+            decay: 1.6 + Math.random() * 1.4,
+            color
+          });
+        }
+      }
+
+      // ============================================================
+      // 6. Hand Gesture, String Creation & Flick Detection
+      // ============================================================
+      function processHandInteractions(handsLandmarks, cover, nowMs) {
+        const activeCount = Math.min(handsLandmarks.length, 2);
+
+        // Sort hands left-to-right by wrist x in mirrored screen space for stable slot assignment
+        const mappedHands = [];
+        for (let i = 0; i < activeCount; i++) {
+          const lms = handsLandmarks[i];
+          const screenPts = lms.map((lm) => landmarkToScreen(lm, cover));
+          mappedHands.push({ lms, screenPts, wristX: screenPts[0].x });
+        }
+        mappedHands.sort((a, b) => a.wristX - b.wristX);
+
+        // Reset unused slots
+        for (let i = activeCount; i < 2; i++) {
+          state.handSlots[i].pinched = false;
+          state.handSlots[i].prevIndex = null;
+          state.handSlots[i].prevTime = 0;
+        }
+
+        const pinchPoints = [];
+
+        for (let i = 0; i < activeCount; i++) {
+          const slot = state.handSlots[i];
+          const pts = mappedHands[i].screenPts;
+
+          const wrist = pts[0];
+          const thumbTip = pts[4];
+          const indexTip = pts[8];
+          const middleMcp = pts[9];
+
+          const palmSize = Math.max(24, dist2D(wrist, middleMcp));
+          const pinchDist = dist2D(thumbTip, indexTip);
+          const pinchRatio = pinchDist / palmSize;
+
+          const wasPinched = slot.pinched;
+          if (!wasPinched && pinchRatio < PINCH_ENTER_RATIO) {
+            slot.pinched = true;
+            logEvent(`pinch (hand ${i + 1})`, 'pinch');
+          } else if (wasPinched && pinchRatio > PINCH_EXIT_RATIO) {
+            slot.pinched = false;
+          }
+
+          if (slot.pinched) {
+            pinchPoints.push({
+              x: (thumbTip.x + indexTip.x) * 0.5,
+              y: (thumbTip.y + indexTip.y) * 0.5
+            });
+          }
+
+          // Flick detection using index fingertip (8) movement segment
+          if (slot.prevIndex && slot.prevTime > 0 && !state.isPullingString) {
+            const dtSec = Math.max(0.001, (nowMs - slot.prevTime) / 1000);
+            const moveDist = dist2D(slot.prevIndex, indexTip);
+            const speedPxPerSec = moveDist / dtSec;
+
+            if (speedPxPerSec >= FLICK_SPEED_THRESHOLD) {
+              for (const str of state.fixedStrings) {
+                if (nowMs - str.lastPluckTime < STRING_COOLDOWN_MS) continue;
+
+                const hit = segmentsIntersect(slot.prevIndex, indexTip, str.p1, str.p2);
+                if (hit) {
+                  str.lastPluckTime = nowMs;
+                  str.pluckedAt = nowMs;
+                  const velocityNorm = Math.min(1, (speedPxPerSec - FLICK_SPEED_THRESHOLD) / 1400 + 0.35);
+                  str.amplitude = Math.min(34, 14 + velocityNorm * 22);
+
+                  soundEngine.playNote(str.note.freq, velocityNorm);
+                  spawnSparks(hit.x, hit.y, str.color);
+
+                  logEvent(`flick ${Math.round(speedPxPerSec)} px/s`, 'flick');
+                  logEvent(`play ${str.note.name}`, 'play');
+                }
+              }
+            }
+          }
+
+          slot.prevIndex = { x: indexTip.x, y: indexTip.y };
+          slot.prevTime = nowMs;
+        }
+
+        // String Creation / Preview / Fixation
+        if (activeCount === 2 && state.handSlots[0].pinched && state.handSlots[1].pinched && pinchPoints.length === 2) {
+          const p1 = pinchPoints[0];
+          const p2 = pinchPoints[1];
+          const len = dist2D(p1, p2);
+          const note = lengthToNote(len);
+
+          if (!state.isPullingString) {
+            state.isPullingString = true;
+            logEvent('pull a string', 'pull');
+          }
+
+          state.previewString = {
+            p1,
+            p2,
+            length: len,
+            note
+          };
+        } else {
+          if (state.isPullingString && state.previewString) {
+            if (state.previewString.length >= MIN_STRING_LENGTH_PX) {
+              const color = NEON_PALETTE[state.colorIndex % NEON_PALETTE.length];
+              state.colorIndex += 1;
+
+              state.fixedStrings.push({
+                p1: { ...state.previewString.p1 },
+                p2: { ...state.previewString.p2 },
+                length: state.previewString.length,
+                note: state.previewString.note,
+                color,
+                pluckedAt: 0,
+                lastPluckTime: 0,
+                amplitude: 0
+              });
+              logEvent(`string fixed (${state.previewString.note.name})`, 'pull');
+            }
+          }
+          state.isPullingString = false;
+          state.previewString = null;
+        }
+
+        return mappedHands;
+      }
+
+      // ============================================================
+      // 7. Rendering Loop (Webcam + Landmarks + Neon Strings + Sparks)
+      // ============================================================
+      function drawFixedString(str, nowMs) {
+        const { p1, p2, color, note } = str;
+        const dx = p2.x - p1.x;
+        const dy = p2.y - p1.y;
+        const len = Math.max(1, Math.hypot(dx, dy));
+        const nx = -dy / len;
+        const ny = dx / len;
+
+        const elapsed = str.pluckedAt > 0 ? (nowMs - str.pluckedAt) / 1000 : 99;
+        const isVibrating = elapsed < 2.2 && str.amplitude > 0.2;
+
+        ctx.save();
+        ctx.lineCap = 'round';
+        ctx.strokeStyle = color;
+        ctx.shadowColor = color;
+        ctx.shadowBlur = isVibrating ? 24 : 16;
+        ctx.lineWidth = isVibrating ? 3.5 : 2.6;
+
+        ctx.beginPath();
+        if (isVibrating) {
+          const segments = 28;
+          const damping = 3.2;
+          const omega = 42;
+          const waveOffset = str.amplitude * Math.exp(-damping * elapsed) * Math.sin(omega * elapsed);
+
+          for (let i = 0; i <= segments; i++) {
+            const t = i / segments;
+            const env = Math.sin(Math.PI * t);
+            const disp = waveOffset * env;
+            const px = p1.x + dx * t + nx * disp;
+            const py = p1.y + dy * t + ny * disp;
+            if (i === 0) ctx.moveTo(px, py);
+            else ctx.lineTo(px, py);
+          }
+        } else {
+          ctx.moveTo(p1.x, p1.y);
+          ctx.lineTo(p2.x, p2.y);
+        }
+        ctx.stroke();
+
+        // Inner bright core
+        ctx.shadowBlur = 0;
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+
+        // Anchor endpoints
+        ctx.fillStyle = '#ffffff';
+        ctx.shadowColor = color;
+        ctx.shadowBlur = 10;
+        ctx.beginPath();
+        ctx.arc(p1.x, p1.y, 4.5, 0, Math.PI * 2);
+        ctx.arc(p2.x, p2.y, 4.5, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Note label near midpoint
+        const mx = (p1.x + p2.x) * 0.5;
+        const my = (p1.y + p2.y) * 0.5;
+        ctx.shadowBlur = 0;
+        ctx.font = '700 12px ui-monospace, SFMono-Regular, monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = 'rgba(5, 8, 14, 0.72)';
+        ctx.beginPath();
+        ctx.roundRect(mx - 18, my - 22, 36, 18, 6);
+        ctx.fill();
+        ctx.fillStyle = color;
+        ctx.fillText(note.name, mx, my - 13);
+
+        ctx.restore();
+      }
+
+      function drawPreviewString(preview) {
+        const { p1, p2, note } = preview;
+        ctx.save();
+        ctx.setLineDash([8, 6]);
+        ctx.strokeStyle = '#64dfdf';
+        ctx.shadowColor = '#64dfdf';
+        ctx.shadowBlur = 14;
+        ctx.lineWidth = 2.5;
+
+        ctx.beginPath();
+        ctx.moveTo(p1.x, p1.y);
+        ctx.lineTo(p2.x, p2.y);
+        ctx.stroke();
+
+        ctx.setLineDash([]);
+        ctx.fillStyle = '#ffd166';
+        ctx.beginPath();
+        ctx.arc(p1.x, p1.y, 6, 0, Math.PI * 2);
+        ctx.arc(p2.x, p2.y, 6, 0, Math.PI * 2);
+        ctx.fill();
+
+        const mx = (p1.x + p2.x) * 0.5;
+        const my = (p1.y + p2.y) * 0.5;
+        ctx.shadowBlur = 0;
+        ctx.fillStyle = 'rgba(10, 14, 22, 0.85)';
+        ctx.beginPath();
+        ctx.roundRect(mx - 28, my - 30, 56, 24, 8);
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(100, 223, 223, 0.6)';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+
+        ctx.fillStyle = '#ffffff';
+        ctx.font = '800 14px ui-monospace, SFMono-Regular, monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(note.name, mx, my - 18);
+        ctx.restore();
+      }
+
+      function drawHandSkeleton(mappedHands) {
+        if (!state.showSkeleton) return;
+
+        ctx.save();
+        for (const hand of mappedHands) {
+          const pts = hand.screenPts;
+
+          // Red skeleton connections
+          ctx.strokeStyle = '#ff334b';
+          ctx.lineWidth = 2.2;
+          ctx.beginPath();
+          for (const [startIdx, endIdx] of HAND_CONNECTIONS_LIST) {
+            const a = pts[startIdx];
+            const b = pts[endIdx];
+            if (!a || !b) continue;
+            ctx.moveTo(a.x, a.y);
+            ctx.lineTo(b.x, b.y);
+          }
+          ctx.stroke();
+
+          // Green joint dots
+          ctx.fillStyle = '#22ff66';
+          for (let i = 0; i < pts.length; i++) {
+            const p = pts[i];
+            const radius = (i === 4 || i === 8) ? 5 : 3.6;
+            ctx.beginPath();
+            ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+        ctx.restore();
+      }
+
+      function updateAndDrawParticles(dtSec) {
+        if (state.particles.length === 0) return;
+
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+
+        for (let i = state.particles.length - 1; i >= 0; i--) {
+          const p = state.particles[i];
+          p.x += p.vx * dtSec;
+          p.y += p.vy * dtSec;
+          p.vx *= 0.96;
+          p.vy = p.vy * 0.96 + 180 * dtSec; // slight gravity
+          p.alpha -= p.decay * dtSec;
+
+          if (p.alpha <= 0) {
+            state.particles.splice(i, 1);
+            continue;
+          }
+
+          ctx.globalAlpha = Math.max(0, p.alpha);
+          ctx.fillStyle = p.color;
+          ctx.shadowColor = p.color;
+          ctx.shadowBlur = 10;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+
+      let lastRenderTime = performance.now();
+
+      function renderFrame(nowMs) {
+        if (!state.running) return;
+        requestAnimationFrame(renderFrame);
+
+        const dtSec = Math.min(0.05, (nowMs - lastRenderTime) / 1000);
+        lastRenderTime = nowMs;
+
+        ctx.save();
+        ctx.scale(state.dpr, state.dpr);
+
+        const cover = getCoverRect();
+        ctx.clearRect(0, 0, cover.cw, cover.ch);
+
+        // Draw webcam feed onto canvas with exact cover alignment
+        if (videoEl.readyState >= 2) {
+          ctx.save();
+          if (state.facingMode === 'user') {
+            ctx.translate(cover.cw, 0);
+            ctx.scale(-1, 1);
+            ctx.drawImage(
+              videoEl,
+              cover.cw - cover.offsetX - cover.drawW,
+              cover.offsetY,
+              cover.drawW,
+              cover.drawH
+            );
+          } else {
+            ctx.drawImage(
+              videoEl,
+              cover.offsetX,
+              cover.offsetY,
+              cover.drawW,
+              cover.drawH
+            );
+          }
+          ctx.restore();
+
+          // Slight dark vignette to make neon strings pop
+          ctx.fillStyle = 'rgba(4, 8, 16, 0.22)';
+          ctx.fillRect(0, 0, cover.cw, cover.ch);
+        }
+
+        // Process hand interactions & draw overlays
+        const mappedHands = processHandInteractions(state.latestHands, cover, nowMs);
+
+        for (const str of state.fixedStrings) {
+          drawFixedString(str, nowMs);
+        }
+
+        if (state.previewString) {
+          drawPreviewString(state.previewString);
+        }
+
+        drawHandSkeleton(mappedHands);
+        updateAndDrawParticles(dtSec);
+
+        ctx.restore();
+
+        // Update HUD stats
+        const handCount = mappedHands.length;
+        statHandsEl.textContent = String(handCount);
+        statPointsEl.textContent = String(handCount * 21);
+        statStringsEl.textContent = String(state.fixedStrings.length);
+        statMsEl.textContent = `${state.lastProcessMs.toFixed(1)} ms`;
+
+        state.fpsFrames += 1;
+        if (nowMs - state.fpsLastCheck >= 500) {
+          const fps = Math.round((state.fpsFrames * 1000) / (nowMs - state.fpsLastCheck));
+          hudFpsEl.textContent = `${fps} fps`;
+          state.fpsFrames = 0;
+          state.fpsLastCheck = nowMs;
+        }
+      }
+
+      // ============================================================
+      // 8. MediaPipe Hands Setup & Frame Pump
+      // ============================================================
+      let handsDetector = null;
+
+      async function pumpMediaPipe() {
+        if (!state.running) return;
+        if (videoEl.readyState >= 2 && !state.isProcessingFrame && handsDetector) {
+          state.isProcessingFrame = true;
+          const t0 = performance.now();
+          try {
+            await handsDetector.send({ image: videoEl });
+            state.lastProcessMs = performance.now() - t0;
+          } catch (err) {
+            console.error('MediaPipe frame error:', err);
+          } finally {
+            state.isProcessingFrame = false;
+          }
+        }
+        requestAnimationFrame(pumpMediaPipe);
+      }
+
+      async function openCameraStream(facingMode) {
+        if (state.mediaStream) {
+          for (const track of state.mediaStream.getTracks()) {
+            track.stop();
+          }
+          state.mediaStream = null;
+        }
+
+        const constraintsList = [
+          {
+            video: {
+              facingMode: { ideal: facingMode },
+              width: { ideal: 1280 },
+              height: { ideal: 720 }
+            },
+            audio: false
+          },
+          {
+            video: { facingMode },
+            audio: false
+          },
+          {
+            video: true,
+            audio: false
+          }
+        ];
+
+        let lastErr = null;
+        for (const constraints of constraintsList) {
+          try {
+            const stream = await navigator.mediaDevices.getUserMedia(constraints);
+            state.mediaStream = stream;
+            videoEl.setAttribute('playsinline', '');
+            videoEl.setAttribute('autoplay', '');
+            videoEl.srcObject = stream;
+            await videoEl.play();
+            return;
+          } catch (err) {
+            lastErr = err;
+            if (err && (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError')) {
+              throw err;
+            }
+          }
+        }
+        throw lastErr || new Error('카메라 스트림을 열 수 없습니다.');
+      }
+
+      async function startApplication() {
+        btnStart.disabled = true;
+        startStatus.textContent = '오디오 및 카메라 초기화 중...';
+
+        try {
+          await soundEngine.init();
+
+          if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+            throw new Error('이 브라우저는 카메라(getUserMedia)를 지원하지 않거나 HTTPS 보안 연결이 필요합니다.');
+          }
+
+          await openCameraStream(state.facingMode);
+
+          startStatus.textContent = 'MediaPipe Hands 모델 로딩 중...';
+
+          handsDetector = new Hands({
+            locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+          });
+
+          handsDetector.setOptions({
+            maxNumHands: 2,
+            modelComplexity: 1,
+            minDetectionConfidence: 0.65,
+            minTrackingConfidence: 0.6
+          });
+
+          handsDetector.onResults((results) => {
+            state.latestHands = results.multiHandLandmarks || [];
+          });
+
+          // Warm up model once so first frame is ready
+          await handsDetector.initialize();
+
+          state.running = true;
+          startOverlay.classList.add('hidden');
+          logEvent('system ready: camera & audio active', 'info');
+
+          lastRenderTime = performance.now();
+          requestAnimationFrame(renderFrame);
+          requestAnimationFrame(pumpMediaPipe);
+        } catch (err) {
+          console.error(err);
+          const isPermDenied = err && (
+            err.name === 'NotAllowedError' ||
+            err.name === 'PermissionDeniedError' ||
+            /permission/i.test(err.message || '')
+          );
+          if (isPermDenied) {
+            startStatus.textContent = '카메라 권한이 거부되었습니다. 앱 내 프리뷰 브라우저에서는 카메라가 차단될 수 있으므로 Chrome/Safari(HTTPS)에서 열어 주세요.';
+          } else {
+            startStatus.textContent = `오류: ${err.message || '카메라 또는 모델 초기화 실패'}`;
+          }
+          btnStart.disabled = false;
+        }
+      }
+
+      // ============================================================
+      // 9. UI Button Handlers
+      // ============================================================
+      btnStart.addEventListener('click', startApplication);
+
+      btnClear.addEventListener('click', () => {
+        state.fixedStrings = [];
+        state.particles = [];
+        logEvent('cleared all strings', 'info');
+      });
+
+      btnSkeleton.addEventListener('click', () => {
+        state.showSkeleton = !state.showSkeleton;
+        btnSkeleton.textContent = state.showSkeleton ? '손 뼈대 숨기기' : '손 뼈대 보이기';
+      });
+
+      btnHud.addEventListener('click', () => {
+        state.showHud = !state.showHud;
+        hudEl.classList.toggle('hidden', !state.showHud);
+        btnHud.textContent = state.showHud ? '디버그 패널 숨기기' : '디버그 패널 보이기';
+      });
+
+      btnCamera.addEventListener('click', async () => {
+        if (!state.running) return;
+        const nextMode = state.facingMode === 'user' ? 'environment' : 'user';
+        btnCamera.disabled = true;
+        try {
+          state.facingMode = nextMode;
+          await openCameraStream(nextMode);
+          btnCamera.textContent = nextMode === 'user' ? '카메라 전환 (전면)' : '카메라 전환 (후면)';
+          logEvent(`camera switched: ${nextMode}`, 'info');
+        } catch (err) {
+          state.facingMode = nextMode === 'user' ? 'environment' : 'user';
+          logEvent(`camera switch failed: ${err.message || 'error'}`, 'info');
+        } finally {
+          btnCamera.disabled = false;
+        }
+      });
+    })();
+  </script>
+</body>
+</html>
