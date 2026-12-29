@@ -411,9 +411,14 @@
         '#ff6b9d'
       ];
 
-      const PINCH_ENTER_RATIO = 0.36; // thumb-index distance / palm size
-      const PINCH_EXIT_RATIO = 0.46;
-      const MIN_STRING_LENGTH_PX = 40;
+      const PINCH_ENTER_RATIO = 0.28; // thumb-index distance / palm size (OK shape)
+      const PINCH_EXIT_RATIO = 0.42;
+      const PINCH_HOLD_FRAMES = 3;
+      const PINCH_RELEASE_FRAMES = 2;
+      const MIN_STRING_LENGTH_PX = 120;
+      const MIN_STRETCH_DELTA_PX = 75;
+      const MIN_PULL_DURATION_MS = 250;
+      const STRING_CREATE_COOLDOWN_MS = 500;
       const FLICK_SPEED_THRESHOLD = 280; // px/s
       const STRING_COOLDOWN_MS = 150;
 
@@ -452,12 +457,15 @@
         latestHands: [],
         lastProcessMs: 0,
         isProcessingFrame: false,
-        // Per-slot hand tracking for pinch & flick velocity
+        // Per-slot hand tracking for OK-pinch & flick velocity
         handSlots: [
-          { pinched: false, prevIndex: null, prevTime: 0 },
-          { pinched: false, prevIndex: null, prevTime: 0 }
+          { pinched: false, pinchFrames: 0, releaseFrames: 0, prevIndex: null, prevTime: 0 },
+          { pinched: false, pinchFrames: 0, releaseFrames: 0, prevIndex: null, prevTime: 0 }
         ],
         isPullingString: false,
+        pullStartTime: 0,
+        minPullLength: Infinity,
+        lastStringCreatedAt: 0,
         previewString: null,
         fixedStrings: [],
         particles: [],
@@ -740,6 +748,8 @@
         // Reset unused slots
         for (let i = activeCount; i < 2; i++) {
           state.handSlots[i].pinched = false;
+          state.handSlots[i].pinchFrames = 0;
+          state.handSlots[i].releaseFrames = 0;
           state.handSlots[i].prevIndex = null;
           state.handSlots[i].prevTime = 0;
         }
@@ -754,17 +764,36 @@
           const thumbTip = pts[4];
           const indexTip = pts[8];
           const middleMcp = pts[9];
+          const middleTip = pts[12];
 
           const palmSize = Math.max(24, dist2D(wrist, middleMcp));
           const pinchDist = dist2D(thumbTip, indexTip);
           const pinchRatio = pinchDist / palmSize;
+          // In an OK sign, middle finger is extended away from wrist (not a closed fist)
+          const isMiddleExtended = dist2D(wrist, middleTip) > palmSize * 1.12;
+          const isOkPinchPose = pinchRatio < PINCH_ENTER_RATIO && isMiddleExtended;
 
-          const wasPinched = slot.pinched;
-          if (!wasPinched && pinchRatio < PINCH_ENTER_RATIO) {
-            slot.pinched = true;
-            logEvent(`pinch (hand ${i + 1})`, 'pinch');
-          } else if (wasPinched && pinchRatio > PINCH_EXIT_RATIO) {
-            slot.pinched = false;
+          if (!slot.pinched) {
+            if (isOkPinchPose) {
+              slot.pinchFrames += 1;
+              if (slot.pinchFrames >= PINCH_HOLD_FRAMES) {
+                slot.pinched = true;
+                slot.releaseFrames = 0;
+                logEvent(`pinch OK (hand ${i + 1})`, 'pinch');
+              }
+            } else {
+              slot.pinchFrames = 0;
+            }
+          } else {
+            if (pinchRatio > PINCH_EXIT_RATIO) {
+              slot.releaseFrames += 1;
+              if (slot.releaseFrames >= PINCH_RELEASE_FRAMES) {
+                slot.pinched = false;
+                slot.pinchFrames = 0;
+              }
+            } else {
+              slot.releaseFrames = 0;
+            }
           }
 
           if (slot.pinched) {
@@ -805,8 +834,15 @@
           slot.prevTime = nowMs;
         }
 
-        // String Creation / Preview / Fixation
-        if (activeCount === 2 && state.handSlots[0].pinched && state.handSlots[1].pinched && pinchPoints.length === 2) {
+        // String Creation / Preview / Fixation (OK pinch close -> stretch outward -> release)
+        const canStartPull = (nowMs - state.lastStringCreatedAt) >= STRING_CREATE_COOLDOWN_MS;
+        if (
+          activeCount === 2 &&
+          state.handSlots[0].pinched &&
+          state.handSlots[1].pinched &&
+          pinchPoints.length === 2 &&
+          (state.isPullingString || canStartPull)
+        ) {
           const p1 = pinchPoints[0];
           const p2 = pinchPoints[1];
           const len = dist2D(p1, p2);
@@ -814,18 +850,30 @@
 
           if (!state.isPullingString) {
             state.isPullingString = true;
+            state.pullStartTime = nowMs;
+            state.minPullLength = len;
             logEvent('pull a string', 'pull');
+          } else {
+            state.minPullLength = Math.min(state.minPullLength, len);
           }
+
+          const stretchDelta = len - state.minPullLength;
+          const pullDuration = nowMs - state.pullStartTime;
+          const ready =
+            len >= MIN_STRING_LENGTH_PX &&
+            stretchDelta >= MIN_STRETCH_DELTA_PX &&
+            pullDuration >= MIN_PULL_DURATION_MS;
 
           state.previewString = {
             p1,
             p2,
             length: len,
-            note
+            note,
+            ready
           };
         } else {
           if (state.isPullingString && state.previewString) {
-            if (state.previewString.length >= MIN_STRING_LENGTH_PX) {
+            if (state.previewString.ready) {
               const color = NEON_PALETTE[state.colorIndex % NEON_PALETTE.length];
               state.colorIndex += 1;
 
@@ -839,7 +887,10 @@
                 lastPluckTime: 0,
                 amplitude: 0
               });
+              state.lastStringCreatedAt = nowMs;
               logEvent(`string fixed (${state.previewString.note.name})`, 'pull');
+            } else {
+              logEvent('pull cancelled (stretch more)', 'info');
             }
           }
           state.isPullingString = false;
@@ -925,13 +976,14 @@
       }
 
       function drawPreviewString(preview) {
-        const { p1, p2, note } = preview;
+        const { p1, p2, note, ready } = preview;
+        const lineColor = ready ? '#5ef2a8' : '#ffd166';
         ctx.save();
-        ctx.setLineDash([8, 6]);
-        ctx.strokeStyle = '#64dfdf';
-        ctx.shadowColor = '#64dfdf';
-        ctx.shadowBlur = 14;
-        ctx.lineWidth = 2.5;
+        ctx.setLineDash(ready ? [10, 5] : [6, 8]);
+        ctx.strokeStyle = lineColor;
+        ctx.shadowColor = lineColor;
+        ctx.shadowBlur = ready ? 18 : 8;
+        ctx.lineWidth = ready ? 3 : 2;
 
         ctx.beginPath();
         ctx.moveTo(p1.x, p1.y);
@@ -939,7 +991,7 @@
         ctx.stroke();
 
         ctx.setLineDash([]);
-        ctx.fillStyle = '#ffd166';
+        ctx.fillStyle = ready ? '#5ef2a8' : '#ffd166';
         ctx.beginPath();
         ctx.arc(p1.x, p1.y, 6, 0, Math.PI * 2);
         ctx.arc(p2.x, p2.y, 6, 0, Math.PI * 2);
@@ -947,20 +999,23 @@
 
         const mx = (p1.x + p2.x) * 0.5;
         const my = (p1.y + p2.y) * 0.5;
+        const label = ready ? `${note.name} ✓` : `늘려주세요 (${note.name})`;
+        const boxW = ready ? 68 : 124;
+
         ctx.shadowBlur = 0;
-        ctx.fillStyle = 'rgba(10, 14, 22, 0.85)';
+        ctx.fillStyle = 'rgba(10, 14, 22, 0.88)';
         ctx.beginPath();
-        ctx.roundRect(mx - 28, my - 30, 56, 24, 8);
+        ctx.roundRect(mx - boxW * 0.5, my - 30, boxW, 24, 8);
         ctx.fill();
-        ctx.strokeStyle = 'rgba(100, 223, 223, 0.6)';
+        ctx.strokeStyle = ready ? 'rgba(94, 242, 168, 0.75)' : 'rgba(255, 209, 102, 0.55)';
         ctx.lineWidth = 1;
         ctx.stroke();
 
-        ctx.fillStyle = '#ffffff';
-        ctx.font = '800 14px ui-monospace, SFMono-Regular, monospace';
+        ctx.fillStyle = ready ? '#5ef2a8' : '#ffd166';
+        ctx.font = '800 13px ui-monospace, SFMono-Regular, monospace';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText(note.name, mx, my - 18);
+        ctx.fillText(label, mx, my - 18);
         ctx.restore();
       }
 
